@@ -1,6 +1,26 @@
+# Dalvik/ART & dexopt overrides MUST come before go_defaults_512.mk (first property wins)
+PRODUCT_PROPERTY_OVERRIDES += \
+    dalvik.vm.heapstartsize=5m \
+    dalvik.vm.heapgrowthlimit=48m \
+    dalvik.vm.heapsize=128m \
+    dalvik.vm.heaptargetutilization=0.75 \
+    dalvik.vm.heapminfree=512k \
+    dalvik.vm.heapmaxfree=2m \
+    dalvik.vm.dex2oat-Xms=32m \
+    dalvik.vm.dex2oat-Xmx=192m \
+    dalvik.vm.dex2oat-threads=1 \
+    dalvik.vm.boot-dex2oat-threads=1 \
+    dalvik.vm.image-dex2oat-threads=1 \
+    dalvik.vm.dex2oat-filter=quicken \
+    pm.dexopt.boot=verify \
+    pm.dexopt.first-boot=quicken \
+    pm.dexopt.install=quicken \
+    pm.dexopt.bg-dexopt=quicken \
+    pm.dexopt.shared=quicken
+
 $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base.mk)
 $(call inherit-product, build/make/target/product/go_defaults_512.mk)
-$(call inherit-product, vendor/lineage/config/common_mini_phone.mk)
+$(call inherit-product, vendor/lineage/config/common_mini.mk)
 
 DEVICE_PACKAGE_OVERLAYS += device/lge/e610/overlay
 
@@ -38,6 +58,7 @@ PRODUCT_COPY_FILES += \
     device/lge/msm7x27a-common/wlan/firmware/WCN1314_qcom_fw.bin:system/vendor/firmware/wlan/volans/WCN1314_qcom_fw.bin \
     device/lge/msm7x27a-common/wlan/firmware/WCN1314_cfg.dat:system/vendor/firmware/wlan/volans/WCN1314_cfg.dat \
     device/lge/msm7x27a-common/wlan/firmware/WCN1314_qcom_cfg.ini:system/vendor/firmware/wlan/volans/WCN1314_qcom_cfg.ini \
+    device/lge/msm7x27a-common/rootdir/system/etc/wifi/wpa_supplicant.conf:system/etc/wifi/wpa_supplicant.conf \
     device/lge/msm7x27a-common/rootdir/system/etc/wifi/wpa_supplicant_overlay.conf:system/etc/wifi/wpa_supplicant_overlay.conf
 
 # HALs & system packages
@@ -63,6 +84,8 @@ PRODUCT_PACKAGES += \
     hwcomposer.msm7x27a \
     lights.msm7x27a \
     memtrack.msm7x27a \
+    LatinIME \
+    e610_debloat \
     libwebviewchromium_loader \
     libwebviewchromium_plat_support \
     nullwebview
@@ -104,19 +127,9 @@ PRODUCT_PROPERTY_OVERRIDES += \
     ro.setupwizard.enable_bypass=1 \
     ro.config.max_starting_bg=2 \
     ro.sys.fw.bg_apps_limit=4 \
-    dalvik.vm.heapstartsize=5m \
-    dalvik.vm.heapgrowthlimit=48m \
-    dalvik.vm.heapsize=128m \
-    dalvik.vm.heaptargetutilization=0.75 \
-    dalvik.vm.heapminfree=512k \
-    dalvik.vm.heapmaxfree=2m \
-    dalvik.vm.dex2oat-threads=1 \
-    dalvik.vm.boot-dex2oat-threads=1 \
-    dalvik.vm.image-dex2oat-threads=1 \
-    dalvik.vm.dex2oat-filter=quicken \
-    pm.dexopt.boot=verify \
-    pm.dexopt.first-boot=quicken \
-    pm.dexopt.install=quicken \
+    ro.radio.noril=yes \
+    ro.carrier=wifi-only \
+    ro.telephony.disable-call=true \
     ro.hwui.texture_cache_size=16 \
     ro.hwui.layer_cache_size=8 \
     ro.hwui.r_buffer_cache_size=2 \
@@ -128,7 +141,8 @@ PRODUCT_PROPERTY_OVERRIDES += \
     ro.hwui.text_small_cache_height=512 \
     ro.hwui.text_large_cache_width=1024 \
     ro.hwui.text_large_cache_height=512 \
-    log.tag=E \
+    log.tag=F \
+    persist.log.tag=S \
     persist.logd.size=65536 \
     debug.atrace.tags.enableflags=0 \
     profiler.force_disable_err_rpt=1 \
@@ -146,6 +160,10 @@ PRODUCT_PROPERTY_OVERRIDES += \
     persist.sys.usb.config=mtp,adb
 
 PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
+    dalvik.vm.dex2oat-Xms=32m \
+    dalvik.vm.dex2oat-Xmx=192m \
+    pm.dexopt.bg-dexopt=quicken \
+    pm.dexopt.shared=quicken \
     sys.usb.ffs.aio_compat=1 \
     ro.adb.secure=0 \
     ro.secure=0 \

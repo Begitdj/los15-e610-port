@@ -385,6 +385,31 @@ index b957200..e1f1864 100644
              }
  
              zram_fp = fopen(ZRAM_CONF_DEV, "r+");
+diff --git a/init/builtins.cpp b/init/builtins.cpp
+index bb1b5ea..37d0d5c 100644
+--- a/init/builtins.cpp
++++ b/init/builtins.cpp
+@@ -80,7 +80,19 @@ static int insmod(const char *filename, const char *options, int flags) {
+         return -1;
+     }
+     int rc = syscall(__NR_finit_module, fd, options, flags);
+-    if (rc == -1) {
++    if (rc == -1 && errno == ENOSYS) {
++        // Linux < 3.8 does not implement finit_module; fall back to init_module.
++        std::string module_data;
++        if (android::base::ReadFdToString(fd, &module_data)) {
++            rc = syscall(__NR_init_module, module_data.data(),
++                         static_cast<unsigned long>(module_data.size()), options);
++            if (rc == -1) {
++                PLOG(ERROR) << "init_module for \"" << filename << "\" failed";
++            }
++        } else {
++            PLOG(ERROR) << "insmod: failed to read \"" << filename << "\"";
++        }
++    } else if (rc == -1) {
+         PLOG(ERROR) << "finit_module for \"" << filename << "\" failed";
+     }
+     close(fd);
 diff --git a/init/init.cpp b/init/init.cpp
 index 35fc442..236a164 100644
 --- a/init/init.cpp

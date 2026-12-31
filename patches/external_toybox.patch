@@ -1,0 +1,13 @@
+diff --git a/toys/other/insmod.c b/toys/other/insmod.c
+index 9a3f595..63a7401 100644
+--- a/toys/other/insmod.c
++++ b/toys/other/insmod.c
+@@ -44,7 +44,7 @@ void insmod_main(void)
+     char *path = !strcmp(*toys.optargs, "-") ? "/dev/stdin" : *toys.optargs;
+     char *buf = readfileat(AT_FDCWD, path, NULL, &len);
+ 
+-    rc = init_module(buf, len, toybuf);
++    rc = init_module(buf, (unsigned long)len, toybuf);
+     if (CFG_TOYBOX_FREE) free(buf);
+   }
+ 

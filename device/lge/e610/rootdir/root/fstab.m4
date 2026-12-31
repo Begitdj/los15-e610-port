@@ -9,4 +9,4 @@
 /dev/block/mmcblk0p18                   /persist-lg     ext4    nosuid,nodev,barrier=1                                                             wait,check,formattable
 /dev/block/mmcblk0p23                   /mpt            ext4    nosuid,nodev,barrier=1                                                             wait,check,formattable
 /devices/platform/msm_sdcc.1/mmc_host*  auto            auto    defaults                                                                           wait,voldmanaged=sdcard1:auto
-/dev/block/zram0                        none            swap    defaults                                                                           zramsize=167772160
+/dev/block/zram0                        none            swap    defaults                                                                           zramsize=209715200
