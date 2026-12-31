@@ -1,0 +1,26 @@
+diff --git a/services/core/jni/com_android_server_AlarmManagerService.cpp b/services/core/jni/com_android_server_AlarmManagerService.cpp
+index bcb0b4fc..d0672e47 100644
+--- a/services/core/jni/com_android_server_AlarmManagerService.cpp
++++ b/services/core/jni/com_android_server_AlarmManagerService.cpp
+@@ -337,9 +337,19 @@ static jlong android_server_AlarmManagerService_init(JNIEnv*, jobject)
+     }
+ 
+     for (size_t i = 0; i < fds.size(); i++) {
+-        fds[i] = timerfd_create(android_alarm_to_clockid[i], 0);
++        clockid_t clockid = android_alarm_to_clockid[i];
++        fds[i] = timerfd_create(clockid, 0);
++        if (fds[i] < 0 && errno == EINVAL) {
++            if (clockid == CLOCK_REALTIME_ALARM) {
++                ALOGW("CLOCK_REALTIME_ALARM not supported by kernel, falling back to CLOCK_REALTIME");
++                fds[i] = timerfd_create(CLOCK_REALTIME, 0);
++            } else if (clockid == CLOCK_BOOTTIME_ALARM) {
++                ALOGW("CLOCK_BOOTTIME_ALARM not supported by kernel, falling back to CLOCK_BOOTTIME");
++                fds[i] = timerfd_create(CLOCK_BOOTTIME, 0);
++            }
++        }
+         if (fds[i] < 0) {
+-            log_timerfd_create_error(android_alarm_to_clockid[i]);
++            log_timerfd_create_error(clockid);
+             close(epollfd);
+             for (size_t j = 0; j < i; j++) {
+                 close(fds[j]);

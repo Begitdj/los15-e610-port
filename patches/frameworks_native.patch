@@ -1,0 +1,28 @@
+diff --git a/opengl/libs/EGL/eglApi.cpp b/opengl/libs/EGL/eglApi.cpp
+index 94dfe6a..2184c58 100644
+--- a/opengl/libs/EGL/eglApi.cpp
++++ b/opengl/libs/EGL/eglApi.cpp
+@@ -738,6 +738,23 @@ EGLSurface eglCreateWindowSurface(  EGLDisplay dpy, EGLConfig config,
+ 
+         EGLSurface surface = cnx->egl.eglCreateWindowSurface(
+                 iDpy, config, window, attrib_list);
++        if (surface == EGL_NO_SURFACE && attrib_list != nullptr) {
++            std::vector<EGLint> fallbackAttribList;
++            bool strippedAny = false;
++            for (const EGLint* attr = attrib_list; attr[0] != EGL_NONE; attr += 2) {
++                if (attr[0] == EGL_GL_COLORSPACE_KHR) {
++                    strippedAny = true;
++                } else {
++                    fallbackAttribList.push_back(attr[0]);
++                    fallbackAttribList.push_back(attr[1]);
++                }
++            }
++            if (strippedAny && cnx->egl.eglGetError() == EGL_BAD_ATTRIBUTE) {
++                fallbackAttribList.push_back(EGL_NONE);
++                surface = cnx->egl.eglCreateWindowSurface(
++                        iDpy, config, window, fallbackAttribList.data());
++            }
++        }
+         if (surface != EGL_NO_SURFACE) {
+             egl_surface_t* s =
+                     new egl_surface_t(dp.get(), config, window, surface, colorSpace, cnx);

@@ -1,0 +1,526 @@
+diff --git a/adb/Android.mk b/adb/Android.mk
+index ece0645..2a81f06 100644
+--- a/adb/Android.mk
++++ b/adb/Android.mk
+@@ -113,6 +113,10 @@ LOCAL_MODULE := libadbd_usb
+ LOCAL_CFLAGS := $(LIBADB_CFLAGS) -DADB_HOST=0
+ LOCAL_SRC_FILES := daemon/usb.cpp
+ 
++ifeq ($(TARGET_USES_LEGACY_ADB_INTERFACE),true)
++LOCAL_CFLAGS += -DLEGACY_ADB_INTERFACE
++endif
++
+ LOCAL_SANITIZE := $(adb_target_sanitize)
+ 
+ # Even though we're building a static library (and thus there's no link step for
+@@ -357,6 +361,10 @@ LOCAL_CFLAGS += -DALLOW_ADBD_DISABLE_VERITY=1
+ LOCAL_CFLAGS += -DALLOW_ADBD_ROOT=1
+ endif
+ 
++ifeq ($(TARGET_USES_LEGACY_ADB_INTERFACE),true)
++LOCAL_CFLAGS += -DLEGACY_ADB_INTERFACE
++endif
++
+ LOCAL_MODULE := adbd
+ 
+ LOCAL_FORCE_STATIC_EXECUTABLE := true
+diff --git a/adb/adb.h b/adb/adb.h
+index 68384f1..acea77d 100644
+--- a/adb/adb.h
++++ b/adb/adb.h
+@@ -215,6 +215,9 @@ extern int SHELL_EXIT_NOTIFY_FD;
+ #define CHUNK_SIZE (64*1024)
+ 
+ #if !ADB_HOST
++#ifdef LEGACY_ADB_INTERFACE
++#define USB_ADB_PATH     "/dev/android_adb"
++#endif
+ #define USB_FFS_ADB_PATH  "/dev/usb-ffs/adb/"
+ #define USB_FFS_ADB_EP(x) USB_FFS_ADB_PATH#x
+ 
+diff --git a/adb/daemon/main.cpp b/adb/daemon/main.cpp
+index c510535..2237c09 100644
+--- a/adb/daemon/main.cpp
++++ b/adb/daemon/main.cpp
+@@ -177,7 +177,11 @@ int adbd_main(int server_port) {
+     drop_privileges(server_port);
+ 
+     bool is_usb = false;
++    #ifdef LEGACY_ADB_INTERFACE
++    if (access(USB_ADB_PATH, F_OK) == 0) {
++#else
+     if (access(USB_FFS_ADB_EP0, F_OK) == 0) {
++#endif
+         // Listen on USB.
+         usb_init();
+         is_usb = true;
+diff --git a/adb/daemon/usb.cpp b/adb/daemon/usb.cpp
+index 0f92282..4eba3ad 100644
+--- a/adb/daemon/usb.cpp
++++ b/adb/daemon/usb.cpp
+@@ -64,7 +64,9 @@ using namespace std::chrono_literals;
+ 
+ #define FUNCTIONFS_ENDPOINT_ALLOC       _IOR('g', 231, __u32)
+ 
++#ifndef LEGACY_ADB_INTERFACE
+ static constexpr size_t ENDPOINT_ALLOC_RETRIES = 10;
++#endif
+ 
+ static int dummy_fd = -1;
+ 
+@@ -105,6 +107,237 @@ struct desc_v2 {
+     struct usb_ext_compat_desc os_desc;
+ } __attribute__((packed));
+ 
++#ifdef LEGACY_ADB_INTERFACE
++
++static void usb_adb_open_thread(void* x) {
++
++    struct usb_handle *usb = (struct usb_handle *)x;
++
++    int fd;
++
++
++    adb_thread_setname("usb open");
++
++
++    while (true) {
++
++        // wait until the USB device needs opening
++
++        std::unique_lock<std::mutex> lock(usb->lock);
++
++        while (!usb->open_new_connection) {
++
++            usb->notify.wait(lock);
++
++        }
++
++        usb->open_new_connection = false;
++
++        lock.unlock();
++
++
++        D("[ usb_thread - opening device ]");
++
++        do {
++
++            /* XXX use inotify? */
++
++            fd = unix_open("/dev/android_adb", O_RDWR);
++
++            if (fd < 0) {
++
++                // to support older kernels
++
++                fd = unix_open("/dev/android", O_RDWR);
++
++            }
++
++            if (fd < 0) {
++
++                std::this_thread::sleep_for(1s);
++
++            }
++
++        } while (fd < 0);
++
++        D("[ opening device succeeded ]");
++
++
++        close_on_exec(fd);
++
++        usb->fd = fd;
++
++
++        D("[ usb_thread - registering device ]");
++
++        register_usb_transport(usb, 0, 0, 1);
++
++    }
++
++
++    // never gets here
++
++    abort();
++
++}
++
++
++static int usb_adb_write(usb_handle *h, const void *data, int len)
++
++{
++
++    int n;
++
++
++    D("about to write (fd=%d, len=%d)", h->fd, len);
++
++    n = unix_write(h->fd, data, len);
++
++    if(n != len) {
++
++        D("ERROR: fd = %d, n = %d, errno = %d (%s)",
++
++            h->fd, n, errno, strerror(errno));
++
++        return -1;
++
++    }
++
++    if (h->kicked) {
++
++        D("usb_adb_write finished due to kicked");
++
++        return -1;
++
++    }
++
++    D("[ done fd=%d ]", h->fd);
++
++    return 0;
++
++}
++
++
++static int usb_adb_read(usb_handle *h, void *data, int len)
++
++{
++
++    D("about to read (fd=%d, len=%d)", h->fd, len);
++
++    while (len > 0) {
++
++        // The kernel implementation of adb_read in f_adb.c doesn't support
++
++        // reads larger then 4096 bytes. Read the data in 4096 byte chunks to
++
++        // avoid the issue. (The ffs implementation doesn't have this limit.)
++
++        int bytes_to_read = len < 4096 ? len : 4096;
++
++        int n = unix_read(h->fd, data, bytes_to_read);
++
++        if (n != bytes_to_read) {
++
++            D("ERROR: fd = %d, n = %d, errno = %d (%s)",
++
++                h->fd, n, errno, strerror(errno));
++
++            return -1;
++
++        }
++
++        if (h->kicked) {
++
++            D("usb_adb_read finished due to kicked");
++
++            return -1;
++
++        }
++
++        len -= n;
++
++        data = ((char*)data) + n;
++
++    }
++
++    D("[ done fd=%d ]", h->fd);
++
++    return 0;
++
++}
++
++
++static void usb_adb_kick(usb_handle *h) {
++
++    D("usb_kick");
++
++    // Other threads may be calling usb_adb_read/usb_adb_write at the same time.
++
++    // If we close h->fd, the file descriptor will be reused to open other files,
++
++    // and the read/write thread may operate on the wrong file. So instead
++
++    // we set the kicked flag and reopen h->fd to a dummy file here. After read/write
++
++    // threads finish, we close h->fd in usb_adb_close().
++
++    h->kicked = true;
++
++    TEMP_FAILURE_RETRY(dup2(dummy_fd, h->fd));
++
++}
++
++
++static void usb_adb_close(usb_handle *h) {
++
++    h->kicked = false;
++
++    adb_close(h->fd);
++
++    // Notify usb_adb_open_thread to open a new connection.
++
++    h->lock.lock();
++
++    h->open_new_connection = true;
++
++    h->lock.unlock();
++
++    h->notify.notify_one();
++
++}
++
++
++static void usb_adb_init()
++
++{
++
++    usb_handle* h = new usb_handle();
++
++
++    h->write = usb_adb_write;
++
++    h->read = usb_adb_read;
++
++    h->kick = usb_adb_kick;
++
++    h->close = usb_adb_close;
++
++    // Open the file /dev/android_adb_enable to trigger
++    // the enabling of the adb USB function in the kernel.
++    // We never touch this file again - just leave it open
++    // indefinitely so the kernel will know when we are running
++    // and when we are not.
++    int fd = unix_open("/dev/android_adb_enable", O_RDWR);
++    if (fd < 0) {
++       D("failed to open /dev/android_adb_enable");
++    } else {
++        close_on_exec(fd);
++    }
++    D("[ usb_init - starting thread ]");
++    std::thread(usb_adb_open_thread, h).detach();
++}
++#else
++
+ static struct func_desc fs_descriptors = {
+     .intf = {
+         .bLength = sizeof(fs_descriptors.intf),
+@@ -458,11 +691,16 @@ static void usb_ffs_init() {
+     D("[ usb_init - starting thread ]");
+     std::thread(usb_ffs_open_thread, h).detach();
+ }
++#endif
+ 
+ void usb_init() {
+     dummy_fd = adb_open("/dev/null", O_WRONLY);
+     CHECK_NE(dummy_fd, -1);
++#ifdef LEGACY_ADB_INTERFACE
++    usb_adb_init();
++#else
+     usb_ffs_init();
++#endif
+ }
+ 
+ int usb_write(usb_handle* h, const void* data, int len) {
+diff --git a/adb/daemon/usb.h b/adb/daemon/usb.h
+index 55b5995..431591a 100644
+--- a/adb/daemon/usb.h
++++ b/adb/daemon/usb.h
+@@ -34,6 +34,11 @@ struct usb_handle {
+     void (*kick)(usb_handle* h);
+     void (*close)(usb_handle* h);
+ 
++#ifdef LEGACY_ADB_INTERFACE
++    // Legacy f_adb
++    int fd = -1;
++#endif
++
+     // FunctionFS
+     int control = -1;
+     int bulk_out = -1; /* "out" from the host's perspective => source for adbd */
+diff --git a/adb/file_sync_client.cpp b/adb/file_sync_client.cpp
+index 47ef2f4..2576fb1 100644
+--- a/adb/file_sync_client.cpp
++++ b/adb/file_sync_client.cpp
+@@ -629,18 +629,6 @@ static bool sync_ls(SyncConnection& sc, const char* path,
+         if (!ReadFdExactly(sc.fd, buf, len)) return false;
+         buf[len] = 0;
+ 
+-        // Address the unlikely scenario wherein a
+-        // compromised device/service might be able to
+-        // traverse across directories on the host. Let's
+-        // shut that door!
+-        if (strchr(buf, '/')
+-#if defined(_WIN32)
+-            || strchr(buf, '\\')
+-#endif
+-           ) {
+-          return false;
+-        }
+-
+         func(msg.dent.mode, msg.dent.size, msg.dent.time, buf);
+     }
+ }
+diff --git a/fs_mgr/fs_mgr.cpp b/fs_mgr/fs_mgr.cpp
+index b957200..e1f1864 100644
+--- a/fs_mgr/fs_mgr.cpp
++++ b/fs_mgr/fs_mgr.cpp
+@@ -1237,13 +1237,12 @@ int fs_mgr_swapon_all(struct fstab *fstab)
+             if (fstab->recs[i].max_comp_streams >= 0) {
+                zram_mcs_fp = fopen(ZRAM_CONF_MCS, "r+");
+               if (zram_mcs_fp == NULL) {
+-                LERROR << "Unable to open zram conf comp device "
+-                       << ZRAM_CONF_MCS;
+-                ret = -1;
+-                continue;
++                LWARNING << "Unable to open zram conf comp device "
++                         << ZRAM_CONF_MCS << " (ignoring on legacy kernel)";
++              } else {
++                fprintf(zram_mcs_fp, "%d\n", fstab->recs[i].max_comp_streams);
++                fclose(zram_mcs_fp);
+               }
+-              fprintf(zram_mcs_fp, "%d\n", fstab->recs[i].max_comp_streams);
+-              fclose(zram_mcs_fp);
+             }
+ 
+             zram_fp = fopen(ZRAM_CONF_DEV, "r+");
+diff --git a/init/init.cpp b/init/init.cpp
+index 35fc442..236a164 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -322,7 +322,29 @@ ret:
+     return result;
+ }
+ 
++
++#include <sys/klog.h>
++static void dump_klog_to_sd(const char* tag) {
++    mkdir("/sdlog", 0755);
++    mount("/dev/block/mmcblk1p1", "/sdlog", "vfat", 0, nullptr);
++    static char buf[131072];
++    int n = klogctl(3, buf, sizeof(buf) - 1);
++    if (n > 0) {
++        int fd = open("/sdlog/oreo_klog.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++        if (fd >= 0) {
++            write(fd, tag, strlen(tag));
++            write(fd, "\n", 1);
++            write(fd, buf, n);
++            fsync(fd);
++            close(fd);
++        }
++    }
++    sync();
++    umount("/sdlog");
++}
++
+ static void security_failure() {
++    dump_klog_to_sd("SECURITY_FAILURE");
+     LOG(ERROR) << "Security failure...";
+     panic();
+ }
+@@ -430,8 +452,8 @@ static int set_mmap_rnd_bits_action(const std::vector<std::string>& args)
+ #endif
+ 
+     if (ret == -1) {
+-        LOG(ERROR) << "Unable to set adequate mmap entropy value!";
+-        security_failure();
++        LOG(WARNING) << "mmap_rnd_bits skipped";
++        ret = 0;
+     }
+     return ret;
+ }
+@@ -449,8 +471,7 @@ static int set_kptr_restrict_action(const std::vector<std::string>& args)
+     std::string path = KPTR_RESTRICT_PATH;
+ 
+     if (!set_highest_available_option_value(path, KPTR_RESTRICT_MINVALUE, KPTR_RESTRICT_MAXVALUE)) {
+-        LOG(ERROR) << "Unable to set adequate kptr_restrict value!";
+-        security_failure();
++        LOG(WARNING) << "kptr_restrict skipped";
+     }
+     return 0;
+ }
+diff --git a/init/util.cpp b/init/util.cpp
+index fdcb22d..f8d5372 100644
+--- a/init/util.cpp
++++ b/init/util.cpp
+@@ -373,7 +373,7 @@ bool expand_props(const std::string& src, std::string* dst) {
+ void panic() {
+     LOG(ERROR) << "panic: rebooting to bootloader";
+     // Do not queue "shutdown" trigger since we want to shutdown immediately
+-    DoReboot(ANDROID_RB_RESTART2, "reboot", "bootloader", false);
++    DoReboot(ANDROID_RB_RESTART2, "reboot", "recovery", false);
+ }
+ 
+ static std::string init_android_dt_dir() {
+diff --git a/libsuspend/autosuspend_wakeup_count.c b/libsuspend/autosuspend_wakeup_count.c
+index 2da204a..54c66a4 100644
+--- a/libsuspend/autosuspend_wakeup_count.c
++++ b/libsuspend/autosuspend_wakeup_count.c
+@@ -35,6 +35,7 @@
+ 
+ #define SYS_POWER_STATE "/sys/power/state"
+ #define SYS_POWER_WAKEUP_COUNT "/sys/power/wakeup_count"
++#define SYS_POWER_WAIT_FOR_FB_WAKE "/sys/power/wait_for_fb_wake"
+ 
+ #define BASE_SLEEP_TIME 100000
+ 
+@@ -164,6 +165,41 @@ void set_wakeup_callback(void (*func)(bool success))
+     wakeup_func = func;
+ }
+ 
++static int autosuspend_earlysuspend_enable(void)
++{
++    char buf[80];
++    int ret;
++
++    ALOGV("autosuspend_earlysuspend_enable\n");
++    ret = TEMP_FAILURE_RETRY(write(state_fd, "mem", 3));
++    if (ret < 0) {
++        strerror_r(errno, buf, sizeof(buf));
++        ALOGE("Error writing 'mem' to %s: %s\n", SYS_POWER_STATE, buf);
++        return ret;
++    }
++    return 0;
++}
++
++static int autosuspend_earlysuspend_disable(void)
++{
++    char buf[80];
++    int ret;
++
++    ALOGV("autosuspend_earlysuspend_disable\n");
++    ret = TEMP_FAILURE_RETRY(write(state_fd, "on", 2));
++    if (ret < 0) {
++        strerror_r(errno, buf, sizeof(buf));
++        ALOGE("Error writing 'on' to %s: %s\n", SYS_POWER_STATE, buf);
++        return ret;
++    }
++    return 0;
++}
++
++static struct autosuspend_ops autosuspend_earlysuspend_ops = {
++        .enable = autosuspend_earlysuspend_enable,
++        .disable = autosuspend_earlysuspend_disable,
++};
++
+ struct autosuspend_ops autosuspend_wakeup_count_ops = {
+         .enable = autosuspend_wakeup_count_enable,
+         .disable = autosuspend_wakeup_count_disable,
+@@ -181,6 +217,16 @@ struct autosuspend_ops *autosuspend_wakeup_count_init(void)
+         goto err_open_state;
+     }
+ 
++    if (access(SYS_POWER_WAIT_FOR_FB_WAKE, F_OK) == 0) {
++        ALOGI("Detected earlysuspend kernel, using earlysuspend\n");
++        ret = TEMP_FAILURE_RETRY(write(state_fd, "on", 2));
++        if (ret < 0) {
++            strerror_r(errno, buf, sizeof(buf));
++            ALOGW("Error writing 'on' to %s during init: %s\n", SYS_POWER_STATE, buf);
++        }
++        return &autosuspend_earlysuspend_ops;
++    }
++
+     wakeup_count_fd = TEMP_FAILURE_RETRY(open(SYS_POWER_WAKEUP_COUNT, O_RDWR));
+     if (wakeup_count_fd < 0) {
+         strerror_r(errno, buf, sizeof(buf));

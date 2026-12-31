@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Allow user-installed WebView providers without bundling WebView in /system -->
+<webviewproviders>
+    <webviewprovider description="Android WebView" packageName="com.android.webview" availableByDefault="true">
+    </webviewprovider>
+    <webviewprovider description="Android System WebView" packageName="com.google.android.webview" availableByDefault="true">
+    </webviewprovider>
+    <webviewprovider description="Google Chrome" packageName="com.android.chrome" availableByDefault="true">
+    </webviewprovider>
+    <webviewprovider description="Mulch System WebView" packageName="us.spotco.mulch_wv" availableByDefault="true">
+    </webviewprovider>
+    <webviewprovider description="Bromite System WebView" packageName="org.bromite.webview" availableByDefault="true">
+    </webviewprovider>
+</webviewproviders>
